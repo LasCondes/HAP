@@ -105,6 +105,17 @@ func pairSetup(device: Device) -> Responder {
                     (.state, Data([PairSetupStep.verifyResponse.rawValue])),
                     (.error, Data([PairError.authenticationFailed.rawValue]))
                 ]
+            case PairSetupController.Error.backoff(let retryDelay):
+                response = [
+                    (.state, Data([PairSetupStep.startResponse.rawValue])),
+                    (.error, Data([PairError.backoff.rawValue])),
+                    (.retryDelay, Data([retryDelay]))
+                ]
+            case PairSetupController.Error.maxTries:
+                response = [
+                    (.state, Data([PairSetupStep.startResponse.rawValue])),
+                    (.error, Data([PairError.maxTries.rawValue]))
+                ]
             default:
                 response = nil
             }

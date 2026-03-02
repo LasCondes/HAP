@@ -197,7 +197,7 @@ enum PairTag: UInt8 {
 
 enum PairingMethod: UInt8 {
     // Method to use for pairing. See Table 4-4 (page 60).
-    case `default` = 0 // TODO: according to specs, 0 is 'reserved'
+    case reserved = 0
     case pairSetup = 1
     case pairVerify = 2
     case addPairing = 3

@@ -5,6 +5,29 @@ import SRP
 import XCTest
 
 class PairSetupControllerTests: XCTestCase {
+    private func createControllerAndSession(
+        password: String = "123-44-321",
+        maxAuthenticationAttempts: Int = PairSetupController.defaultMaxAuthenticationAttempts,
+        maxRetryDelaySeconds: Int = PairSetupController.defaultMaxRetryDelaySeconds
+    ) -> (PairSetupController, PairSetupController.Session) {
+        let (salt, verificationKey) = createSaltedVerificationKey(using: SHA512.self,
+                                                                  group: .N3072,
+                                                                  username: "Pair-Setup",
+                                                                  password: password)
+        let session = PairSetupController.Session(server: SRP.Server<SHA512>(username: "Pair-Setup",
+                                                                             salt: salt,
+                                                                             verificationKey: verificationKey,
+                                                                             group: .N3072))
+        let device = Device(bridgeInfo: .init(name: "Test", serialNumber: "00080"),
+                            setupCode: .override(password),
+                            storage: MemoryStorage(),
+                            accessories: [])
+        let controller = PairSetupController(device: device,
+                                             maxAuthenticationAttempts: maxAuthenticationAttempts,
+                                             maxRetryDelaySeconds: maxRetryDelaySeconds)
+        return (controller, session)
+    }
+
     func test() {
         let clientIdentifier = "hubba hubba".data(using: .utf8)!
         let password = "123-44-321"
@@ -28,7 +51,7 @@ class PairSetupControllerTests: XCTestCase {
         do {
             // Server -> Client: [salt, publicKey]
             let response = try! controller.startRequest([
-                (.pairingMethod, Data([PairingMethod.default.rawValue]))
+                (.pairingMethod, Data([PairingMethod.pairSetup.rawValue]))
             ], session)
             XCTAssertEqual(response.pairSetupStep, PairSetupStep.startResponse)
             XCTAssertEqual(response[.publicKey], session.server.publicKey)
@@ -97,5 +120,55 @@ class PairSetupControllerTests: XCTestCase {
 
         XCTAssertEqual(device.get(pairingWithIdentifier: clientIdentifier)?.publicKey,
                        clientPrivateKey.publicKey.rawRepresentation)
+    }
+
+    func testStartRequestRejectsReservedPairingMethod() {
+        let (controller, session) = createControllerAndSession()
+        XCTAssertThrowsError(try controller.startRequest([(.pairingMethod, Data([PairingMethod.reserved.rawValue]))], session)) { error in
+            guard case PairSetupController.Error.invalidPairingMethod = error else {
+                return XCTFail("Expected invalidPairingMethod, got \(error)")
+            }
+        }
+    }
+
+    func testAuthenticationFailureTriggersBackoffAndEventuallyMaxTries() {
+        let maxAttempts = 3
+        let (controller, session) = createControllerAndSession(maxAuthenticationAttempts: maxAttempts)
+
+        // Start pair-setup once, then repeatedly fail M3 verification.
+        _ = try! controller.startRequest([(.pairingMethod, Data([PairingMethod.pairSetup.rawValue]))], session)
+
+        for _ in 0..<maxAttempts {
+            XCTAssertThrowsError(try controller.verifyRequest([(.publicKey, Data([0x01])), (.proof, Data([0x02]))], session)) { error in
+                guard case PairSetupController.Error.authenticationFailed = error else {
+                    return XCTFail("Expected authenticationFailed, got \(error)")
+                }
+            }
+        }
+
+        // Accessory should now reject further attempts with maxTries.
+        XCTAssertThrowsError(try controller.startRequest([(.pairingMethod, Data([PairingMethod.pairSetup.rawValue]))], session)) { error in
+            guard case PairSetupController.Error.maxTries = error else {
+                return XCTFail("Expected maxTries, got \(error)")
+            }
+        }
+    }
+
+    func testAuthenticationFailureReturnsBackoffBeforeMaxTries() {
+        let (controller, session) = createControllerAndSession()
+        _ = try! controller.startRequest([(.pairingMethod, Data([PairingMethod.pairSetup.rawValue]))], session)
+
+        XCTAssertThrowsError(try controller.verifyRequest([(.publicKey, Data([0x01])), (.proof, Data([0x02]))], session)) { error in
+            guard case PairSetupController.Error.authenticationFailed = error else {
+                return XCTFail("Expected authenticationFailed, got \(error)")
+            }
+        }
+
+        XCTAssertThrowsError(try controller.startRequest([(.pairingMethod, Data([PairingMethod.pairSetup.rawValue]))], session)) { error in
+            guard case PairSetupController.Error.backoff(let retryDelay) = error else {
+                return XCTFail("Expected backoff, got \(error)")
+            }
+            XCTAssertGreaterThanOrEqual(retryDelay, 1)
+        }
     }
 }

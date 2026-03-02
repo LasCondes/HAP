@@ -1,4 +1,5 @@
 import Crypto
+import Dispatch
 import Foundation
 import Logging
 import SRP
@@ -9,6 +10,10 @@ class PairSetupController {
     struct Session {
         let server: SRP.Server<SHA512>
     }
+
+    static let defaultMaxAuthenticationAttempts = 100
+    static let defaultMaxRetryDelaySeconds = 60
+
     enum Error: Swift.Error {
         case invalidParameters
         case invalidPairingMethod
@@ -21,19 +26,69 @@ class PairSetupController {
         case alreadyPairing
         case invalidSetupState
         case authenticationFailed
+        case backoff(retryDelay: UInt8)
+        case maxTries
     }
 
     let device: Device
-    public init(device: Device) {
+    private let maxAuthenticationAttempts: Int
+    private let maxRetryDelaySeconds: Int
+    private let authAttemptsSyncQueue = DispatchQueue(label: "hap.pair-setup.auth-attempts")
+    private var failedAuthenticationAttempts = 0
+    private var retryNotBefore: Date?
+
+    public init(
+        device: Device,
+        maxAuthenticationAttempts: Int = PairSetupController.defaultMaxAuthenticationAttempts,
+        maxRetryDelaySeconds: Int = PairSetupController.defaultMaxRetryDelaySeconds
+    ) {
         self.device = device
+        self.maxAuthenticationAttempts = maxAuthenticationAttempts
+        self.maxRetryDelaySeconds = maxRetryDelaySeconds
+    }
+
+    private func checkAuthenticationRateLimit() throws {
+        try authAttemptsSyncQueue.sync {
+            if failedAuthenticationAttempts >= maxAuthenticationAttempts {
+                throw Error.maxTries
+            }
+
+            guard let retryNotBefore = retryNotBefore else {
+                return
+            }
+
+            let now = Date()
+            guard retryNotBefore > now else {
+                self.retryNotBefore = nil
+                return
+            }
+
+            let seconds = max(1, Int(ceil(retryNotBefore.timeIntervalSince(now))))
+            throw Error.backoff(retryDelay: UInt8(min(seconds, Int(UInt8.max))))
+        }
+    }
+
+    private func recordAuthenticationFailure() {
+        authAttemptsSyncQueue.sync {
+            failedAuthenticationAttempts += 1
+            let exponent = min(6, max(0, failedAuthenticationAttempts - 1))
+            let delay = min(1 << exponent, maxRetryDelaySeconds)
+            retryNotBefore = Date().addingTimeInterval(TimeInterval(delay))
+        }
+    }
+
+    private func clearAuthenticationFailures() {
+        authAttemptsSyncQueue.sync {
+            failedAuthenticationAttempts = 0
+            retryNotBefore = nil
+        }
     }
 
     func startRequest(_ data: PairTagTLV8, _ session: Session) throws -> PairTagTLV8 {
         guard let method = data[.pairingMethod]?.first.flatMap({ PairingMethod(rawValue: $0) }) else {
             throw Error.invalidParameters
         }
-        // TODO: according to spec, this should be `method == .pairSetup`
-        guard method == .default else {
+        guard method == .pairSetup else {
             throw Error.invalidPairingMethod
         }
 
@@ -43,10 +98,7 @@ class PairSetupController {
             throw Error.alreadyPaired
         }
 
-        // If the accessory has received more than 100 unsuccessful
-        // authentication attempts it must respond with
-        // Error_MaxTries
-        // TODO
+        try checkAuthenticationRateLimit()
 
         // If the accessory is currently performing a Pair Setup operation with
         // a different controller it must respond with
@@ -86,6 +138,7 @@ class PairSetupController {
                                                                      keyProof: clientKeyProof)
             else {
                 logger.warning("Invalid PIN")
+                recordAuthenticationFailure()
                 throw Error.authenticationFailed
         }
 
@@ -163,6 +216,7 @@ class PairSetupController {
         logger.debug("<-- public key \(self.device.publicKey.rawRepresentation.hex)")
         logger.debug("<-- signature \(signatureOut.hex)")
         logger.info("Pair setup completed")
+        clearAuthenticationFailures()
 
         let msg06 = try ChaChaPoly.Nonce(data: Data(count: 4) + "PS-Msg06".data(using: .utf8)!)
         let sealed = try ChaChaPoly.seal(encode(resultInner), using: encryptionKey, nonce: msg06)

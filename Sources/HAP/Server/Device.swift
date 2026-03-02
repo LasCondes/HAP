@@ -429,6 +429,13 @@ public class Device {
         return channel
     }
 
+    func hasSubscriber(_ channel: Channel, forCharacteristic characteristic: Characteristic) -> Bool {
+        subscribersSyncQueue.sync {
+            characteristicSubscribers[ObjectIdentifier(characteristic)]?
+                .contains(ObjectIdentifier(channel)) == true
+        }
+    }
+
     /// Remove a listener for any associated characteristics
     func removeSubscriberForAllCharacteristics(_ channel: Channel) {
         subscribersSyncQueue.sync {
@@ -554,7 +561,7 @@ public class Device {
             // the protocol is still compatible. This mechanism allows future
             // versions of the protocol to hide itself from older clients that
             // may not know how to handle it.
-            "pv": "1.0",
+            "pv": "1.1",
 
             // Current state number. Required. This must have a value of "1".
             "s#": "1",

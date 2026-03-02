@@ -12,7 +12,7 @@ class WeakObject<T: AnyObject>: Equatable, Hashable {
         }
     }
 
-    static func == <T> (lhs: WeakObject<T>, rhs: WeakObject<T>) -> Bool {
+    static func == (lhs: WeakObject<T>, rhs: WeakObject<T>) -> Bool {
         lhs.object === rhs.object
     }
 }

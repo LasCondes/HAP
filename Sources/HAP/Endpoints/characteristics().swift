@@ -88,7 +88,7 @@ func characteristics(device: Device, channel: Channel, request: HTTPRequest) -> 
                 response.type = characteristic.type
             }
             if query.ev {
-                response.ev = characteristic.permissions.contains(.events)
+                response.ev = device.hasSubscriber(channel, forCharacteristic: characteristic)
             }
             responses.append(response)
         }

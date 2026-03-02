@@ -149,7 +149,60 @@ class EndpointTests: XCTestCase {
             XCTAssertEqual(brightnessCharacteristic["unit"] as? String, "percentage")
             XCTAssertEqual(brightnessCharacteristic["perms"] as? [String] ?? [], ["pr", "pw", "ev"])
             XCTAssertEqual(brightnessCharacteristic["type"] as? String, "8")
-            XCTAssertEqual(brightnessCharacteristic["ev"] as? Bool, true)
+            XCTAssertEqual(brightnessCharacteristic["ev"] as? Bool, false)
+        }
+        let expectation = self.expectation(description: "Test Complete")
+        testQueue.async { expectation.fulfill() }
+        waitForExpectations(timeout: 5, handler: nil)
+    }
+
+    func testGetCharacteristicsEventStateReflectsSubscription() {
+        let lamp = Accessory.Lightbulb(info: .init(name: "Night stand left", serialNumber: "00056E"), isDimmable: true)
+        let device = Device(setupCode: "123-44-321", storage: MemoryStorage(), accessory: lamp)
+        let application = characteristics(device: device)
+        let iid = lamp.lightbulb.brightness!.iid
+        let testQueue = DispatchQueue(label: "TestQueue")
+        testQueue.async {
+            let context = MockContext()
+
+            // Before subscribing, `ev` should be false.
+            do {
+                let response = context.call(application, HTTPRequest(uri: "/characteristics?id=\(lamp.aid).\(iid)&ev=1"))
+                let jsonObject = try! JSONSerialization.jsonObject(with: response.body.data ?? Data(), options: []) as! [String: [[String: Any]]]
+                XCTAssertEqual(jsonObject["characteristics"]?.first?["ev"] as? Bool, false)
+            }
+
+            // Subscribe to events.
+            do {
+                let body = try! JSONSerialization.data(withJSONObject: [
+                    "characteristics": [["aid": lamp.aid, "iid": iid, "ev": true]]
+                ], options: [])
+                let response = context.call(application, HTTPRequest(method: .PUT, uri: "/characteristics", body: body))
+                XCTAssertEqual(response.status, .noContent)
+            }
+
+            // After subscribing, `ev` should be true for this channel.
+            do {
+                let response = context.call(application, HTTPRequest(uri: "/characteristics?id=\(lamp.aid).\(iid)&ev=1"))
+                let jsonObject = try! JSONSerialization.jsonObject(with: response.body.data ?? Data(), options: []) as! [String: [[String: Any]]]
+                XCTAssertEqual(jsonObject["characteristics"]?.first?["ev"] as? Bool, true)
+            }
+
+            // Unsubscribe again.
+            do {
+                let body = try! JSONSerialization.data(withJSONObject: [
+                    "characteristics": [["aid": lamp.aid, "iid": iid, "ev": false]]
+                ], options: [])
+                let response = context.call(application, HTTPRequest(method: .PUT, uri: "/characteristics", body: body))
+                XCTAssertEqual(response.status, .noContent)
+            }
+
+            // Event subscription should be false again.
+            do {
+                let response = context.call(application, HTTPRequest(uri: "/characteristics?id=\(lamp.aid).\(iid)&ev=1"))
+                let jsonObject = try! JSONSerialization.jsonObject(with: response.body.data ?? Data(), options: []) as! [String: [[String: Any]]]
+                XCTAssertEqual(jsonObject["characteristics"]?.first?["ev"] as? Bool, false)
+            }
         }
         let expectation = self.expectation(description: "Test Complete")
         testQueue.async { expectation.fulfill() }
